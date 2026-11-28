@@ -41,7 +41,7 @@ public final class CodexAccountActivityBackend: AccountActivityBackend, @uncheck
         environment = environment.merging(NetworkEnvironment.systemProxy()) { _, value in value }
         let session = try ActivityRPCSession(executable: executable, directory: directory, environment: environment, timeout: timeout)
         defer { session.close() }
-        _ = try session.request("initialize", params: ["clientInfo": ["name": "codex_eyes", "title": "Codex Eyes", "version": "1.0.0"],
+        _ = try session.request("initialize", params: ["clientInfo": ["name": "codex_eyes", "title": "Codex Eyes", "version": "1.0.1"],
                                                        "capabilities": ["experimentalApi": false]])
         try session.notify("initialized")
         let account = try session.request("account/read", params: ["refreshToken": false])
@@ -65,18 +65,20 @@ enum SavedAccountAuth {
     }
     static func key(in data: Data) -> String? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let tokens = object["tokens"] as? [String: Any], let token = tokens["id_token"] as? String else { return nil }
-        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 3 else { return nil }
-        var payload = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
-        guard let decoded = Data(base64Encoded: payload),
-              let claims = try? JSONSerialization.jsonObject(with: decoded) as? [String: Any],
-              let auth = claims["https://api.openai.com/auth"] as? [String: Any],
+              let tokens = object["tokens"] as? [String: Any], let token = tokens["id_token"] as? String,
+              let auth = payload(of: token)?["https://api.openai.com/auth"] as? [String: Any],
               let user = (auth["chatgpt_user_id"] ?? auth["user_id"]) as? String,
               let account = (tokens["account_id"] ?? auth["chatgpt_account_id"]) as? String,
               !user.isEmpty, !account.isEmpty else { return nil }
         return user + "::" + account
+    }
+    static func payload(of token: String) -> [String: Any]? {
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3 else { return nil }
+        var payload = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+        guard let decoded = Data(base64Encoded: payload) else { return nil }
+        return try? JSONSerialization.jsonObject(with: decoded) as? [String: Any]
     }
     static func load(accountID: String, home: URL) throws -> Data {
         let saved = ((try? FileManager.default.contentsOfDirectory(at: home.appendingPathComponent("accounts"),

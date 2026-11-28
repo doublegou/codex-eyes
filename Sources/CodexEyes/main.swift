@@ -19,6 +19,8 @@ import CodexEyesCore
     private var switchingLogin = false
     private var outsideMonitor: Any?
     private var localMonitor: Any?
+    private var statusSessionStartedAt: TimeInterval = 0
+    private var dismissOnStatusMouseUp = false
     private var menuTrackingDepth = 0
     private var menuObservers: [NSObjectProtocol] = []
     private var hotKey: EventHotKeyRef?
@@ -30,22 +32,8 @@ import CodexEyesCore
         NSApp.setActivationPolicy(.accessory)
         applyAppearance()
         statusItem = NSStatusBar.system.statusItem(withLength: 26)
-        if let button = statusItem.button {
-            button.target = self; button.action = #selector(toggle)
-            button.imagePosition = .imageOnly
-        }
-        statusSubscription = Publishers.CombineLatest3(model.$accounts, model.$identity, model.$preferences)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] accounts, identity, preferences in
-                guard let self else { return }
-                let configured = accounts.first { $0.id == identity.configuredAccountID }
-                self.statusItem.button?.image = MenuBarQuotaImage.make(account: configured)
-                self.statusItem.button?.title = ""
-                let prefix = preferences.demo ? "Codex Eyes Preview\n" : ((preferences.privacy ? nil : configured?.displayName) ?? "Codex Eyes") + "\n"
-                self.statusItem.button?.toolTip = prefix + MenuBarQuota.summary(for: configured)
-                self.statusItem.button?.setAccessibilityLabel(prefix + MenuBarQuota.summary(for: configured))
-            }
-        panel = EyesPanel(contentRect: NSRect(origin: .zero, size: PanelLayout.windowSize),
+        statusItem.button?.imagePosition = .imageOnly
+        panel = EyesPanel(contentRect: NSRect(origin: .zero, size: PanelLayout.size),
                           styleMask: [.borderless], backing: .buffered, defer: false)
         panel.title = "Codex Eyes"
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false
@@ -53,7 +41,22 @@ import CodexEyesCore
         panel.isMovableByWindowBackground = true; panel.delegate = self
         panel.acceptsMouseMovedEvents = true
         panel.becomesKeyOnlyIfNeeded = false
-        panelPresentation = PanelPresentation(panel: panel, button: statusItem.button!)
+        let usesNativeExpansion = configureStatusItem()
+        panelPresentation = PanelPresentation(panel: panel, button: statusItem.button!,
+                                              usesNativeExpansion: usesNativeExpansion)
+        statusSubscription = Publishers.CombineLatest3(model.$accounts, model.$identity, model.$preferences)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] accounts, identity, preferences in
+                guard let self else { return }
+                let configured = accounts.first { $0.id == identity.configuredAccountID }
+                let image = MenuBarQuotaImage.make(account: configured)
+                self.statusItem.length = self.panelPresentation.statusItemLength(for: image)
+                self.statusItem.button?.image = image
+                let prefix = preferences.demo ? "Codex Eyes Preview\n" : ((preferences.privacy ? nil : configured?.displayName) ?? "Codex Eyes") + "\n"
+                let label = prefix + (image.accessibilityDescription ?? "")
+                self.statusItem.button?.toolTip = label
+                self.statusItem.button?.setAccessibilityLabel(label)
+            }
         model.onPanelHeight = { [weak self] height in
             Task { @MainActor in self?.fitPanel(height: height) }
         }
@@ -68,6 +71,7 @@ import CodexEyesCore
         model.onPin = { [weak self] in
             guard let self else { return }
             self.model.pinned.toggle()
+            if self.model.pinned { self.cancelStatusItemSession() }
         }
         model.onQuit = { NSApp.terminate(nil) }
         model.pinned = CommandLine.arguments.contains("--pin")
@@ -83,11 +87,9 @@ import CodexEyesCore
                 }
             }
         ]
-        outsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+        outsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown]) { [weak self] event in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                if self.panelPresentation.shouldDismiss(at: NSEvent.mouseLocation, pinned: self.model.pinned,
-                                                        trackingMenu: self.menuTrackingDepth > 0) { self.hide() }
+                self?.handleGlobalMouseEvent(event)
             }
         }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
@@ -120,25 +122,76 @@ import CodexEyesCore
         if CommandLine.arguments.contains("--settings") { showSettings() }
         else if firstLaunch || CommandLine.arguments.contains("--show") || CommandLine.arguments.contains("--demo") { show() }
     }
+
+    private func configureStatusItem() -> Bool {
+        #if compiler(>=6.4)
+        if #available(macOS 27.0, *) {
+            panel.hidesOnDeactivate = false
+            statusItem.expandedInterfaceDelegate = self
+            return true
+        }
+        #endif
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(toggle)
+        statusItem.button?.sendAction(on: .leftMouseUp)
+        return false
+    }
+
+    private func cancelStatusItemSession() {
+        #if compiler(>=6.4)
+        if #available(macOS 27.0, *) {
+            statusItem.expandedInterfaceSession?.cancel()
+        }
+        #endif
+    }
+
+    private func handleGlobalMouseEvent(_ event: NSEvent) {
+        let location = NSEvent.mouseLocation
+        if event.type == .leftMouseUp {
+            let dismiss = dismissOnStatusMouseUp && panelPresentation.isStatusButtonClick(at: location)
+            dismissOnStatusMouseUp = false
+            if dismiss { hide() }
+            return
+        }
+        #if compiler(>=6.4)
+        if #available(macOS 27.0, *), event.type == .leftMouseDown {
+            // Only a click that starts with the session already open should close it.
+            dismissOnStatusMouseUp = statusItem.expandedInterfaceSession != nil && panel.isVisible
+                && event.timestamp > statusSessionStartedAt
+                && panel.attachedSheet == nil && menuTrackingDepth == 0
+                && panelPresentation.isStatusButtonClick(at: location)
+        }
+        #endif
+        if panelPresentation.shouldDismiss(at: location, pinned: model.pinned, trackingMenu: menuTrackingDepth > 0) { hide() }
+    }
+
     @objc func toggle() { panel.isVisible ? hide() : show() }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         show()
         return true
     }
-    func show() {
+    func show(activate: Bool = true) {
         let screen = statusItem.button?.window?.screen ?? NSScreen.main
         let frame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let buttonFrame = statusItem.button?.window?.frame ?? NSRect(x: frame.maxX - 340, y: frame.maxY, width: 31, height: 25)
-        let x = min(max(frame.minX + 8, buttonFrame.midX - PanelLayout.windowSize.width / 2), frame.maxX - PanelLayout.windowSize.width - 8)
-        panel.setFrameOrigin(NSPoint(x: x, y: max(frame.minY + 8, frame.maxY - panel.frame.height + PanelLayout.bleed - 5)))
-        model.opened(); panel.invalidateShadow()
-        NSApp.activate(ignoringOtherApps: true)
+        panel.setFrameOrigin(PanelPresentation.origin(in: frame, panelSize: panel.frame.size,
+                                                       anchor: panelPresentation.panelAnchor))
+        model.opened()
+        if activate { NSApp.activate(ignoringOtherApps: true) }
         panelPresentation.show()
     }
-    func hide() { panelPresentation.hide(); model.panelVisible = false }
+    func hide() {
+        dismissPanel()
+        cancelStatusItemSession()
+    }
+
+    private func dismissPanel() {
+        dismissOnStatusMouseUp = false
+        panelPresentation.hide()
+        model.panelVisible = false
+    }
     func fitPanel(height: CGFloat) {
         guard let panel, height.isFinite else { return }
-        let height = max(250, ceil(height)) + PanelLayout.bleed * 2
+        let height = max(250, ceil(height))
         guard abs(panel.frame.height - height) > 1 else { return }
         var frame = panel.frame
         frame.origin.y += frame.height - height; frame.size.height = height
@@ -256,6 +309,22 @@ import CodexEyesCore
         for observer in menuObservers { NotificationCenter.default.removeObserver(observer) }
     }
 }
+
+#if compiler(>=6.4)
+@available(macOS 27.0, *)
+extension AppDelegate: @preconcurrency NSStatusItemExpandedInterfaceDelegate {
+    func statusItem(_ statusItem: NSStatusItem, didBegin session: NSStatusItemExpandedInterfaceSession) {
+        statusSessionStartedAt = ProcessInfo.processInfo.systemUptime
+        if panel.isVisible { hide() } else { show(activate: false) }
+    }
+
+    func statusItemDidEndExpandedInterfaceSession(_ statusItem: NSStatusItem, animated: Bool) {
+        guard panel.isVisible, !model.pinned, panel.attachedSheet == nil, !switchingLogin,
+              menuTrackingDepth == 0, statusItem.expandedInterfaceSession == nil else { return }
+        dismissPanel()
+    }
+}
+#endif
 
 @MainActor func renderPreview(to path: String, dark: Bool) {
     let model = AppModel(demo: true, previewLanguage: CommandLine.arguments.contains("--english") ? .english : .simplifiedChinese)

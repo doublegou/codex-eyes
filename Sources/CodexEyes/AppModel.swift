@@ -19,6 +19,7 @@ import CodexEyesCore
     @Published var identity = IdentityState()
     @Published var local = LocalSnapshot(sessions: [], deltas: [], warnings: [])
     @Published var activities: [String: AccountActivityState] = [:]
+    @Published private(set) var subscriptionEnds: [String: Date] = [:]
     @Published var busy = false
     @Published var message: String?
     @Published var panelVisible = false
@@ -42,6 +43,9 @@ import CodexEyesCore
     private let cache = EyesPaths.support.appendingPathComponent("accounts.json")
     private let activityCache = EyesPaths.support.appendingPathComponent("account-activity.json")
     private var activityBackend: CodexAccountActivityBackend?
+    private let subscriptionBackend = CodexSubscriptionBackend(codexHome: EyesPaths.codexHome)
+    private var subscriptionTask: Task<Void, Never>?
+    private var nextSubscriptionCheck: [String: Date] = [:]
     private var generation = 0
     private var timer: Timer?
     private var resetTimer: Timer?
@@ -131,6 +135,7 @@ import CodexEyesCore
     }
     private func stop() {
         quotaRetryTask?.cancel(); quotaRetryTask = nil; quotaFailures = 0
+        subscriptionTask?.cancel(); subscriptionTask = nil; nextSubscriptionCheck.removeAll()
         timer?.invalidate(); timer = nil; resetTimer?.invalidate(); resetTimer = nil
         watcher = nil; scanTask?.cancel()
         networkWatch = nil; networkRefreshPending = false
@@ -139,7 +144,8 @@ import CodexEyesCore
     private func changeMode() {
         generation += 1; stop(); message = nil; busy = false; lastCheck = nil
         logStore = nil; synchronizedLoginStamp = nil
-        accounts = []; activities = [:]; identity = IdentityState(); local = .init(sessions: [], deltas: [], warnings: [])
+        accounts = []; activities = [:]; subscriptionEnds = [:]
+        identity = IdentityState(); local = .init(sessions: [], deltas: [], warnings: [])
         previousAvailability = [:]; previousTaskStatus = [:]; resetChecks = []
         if preferences.demo { setDemo() } else { start() }
     }
@@ -161,6 +167,7 @@ import CodexEyesCore
     }
     func refresh() async {
         guard !preferences.demo else { setDemo(); return }
+        refreshSubscriptions()
         guard !busy else { return }
         guard let backend else { message = L("尚未找到内置账号工具，请使用打包脚本构建 App。"); return }
         let ticket = generation; busy = true
@@ -231,6 +238,39 @@ import CodexEyesCore
     private func apply(_ list: AccountList) {
         accounts = list.accounts; identity.reconcile(list)
         activities = activities.filter { key, _ in list.accounts.contains { $0.id == key } }
+        let subscriptionIDs = Set(list.accounts.filter { $0.plan?.lowercased() != "free" }.map(\.id))
+        subscriptionEnds = subscriptionEnds.filter { subscriptionIDs.contains($0.key) }
+        nextSubscriptionCheck = nextSubscriptionCheck.filter { subscriptionIDs.contains($0.key) }
+        refreshSubscriptions()
+    }
+
+    private func refreshSubscriptions() {
+        guard !preferences.demo, subscriptionTask == nil else { return }
+        let now = Date()
+        let due = accounts.filter {
+            $0.plan?.lowercased() != "free" && nextSubscriptionCheck[$0.id, default: .distantPast] <= now
+        }.map(\.id)
+        guard !due.isEmpty else { return }
+        let ticket = generation
+        subscriptionTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if ticket == self.generation {
+                    self.subscriptionTask = nil
+                    self.refreshSubscriptions()
+                }
+            }
+            for id in due {
+                guard !Task.isCancelled, ticket == self.generation else { return }
+                let end = await self.subscriptionBackend.read(accountID: id)
+                guard !Task.isCancelled, ticket == self.generation else { return }
+                guard self.accounts.contains(where: { $0.id == id && $0.plan?.lowercased() != "free" }) else { continue }
+                self.subscriptionEnds[id] = end
+                let finished = Date()
+                self.nextSubscriptionCheck[id] = end.map { min($0, finished.addingTimeInterval(3600)) }
+                    ?? finished.addingTimeInterval(300)
+            }
+        }
     }
     private func persistActivities() throws {
         try FileManager.default.createDirectory(at: EyesPaths.support, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

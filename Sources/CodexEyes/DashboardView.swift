@@ -26,26 +26,27 @@ struct DashboardView: View {
     private var reduced: Bool { model.preferences.reducedMotion || systemReduceMotion }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { _ in
-            content
+        TimelineView(.periodic(from: .now, by: 60)) { timeline in
+            content(now: timeline.date)
         }
     }
 
-    private var content: some View {
+    private func content(now: Date) -> some View {
         VStack(spacing: 0) {
             header.padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 14)
             VStack(spacing: 0) {
                 if let account = model.viewed {
-                    HStack(alignment: .top, spacing: 64) {
+                    HStack(alignment: .top, spacing: 8) {
                         if let windows = account.usage?.displayWindows, !windows.isEmpty {
                             ForEach(Array(windows.enumerated()), id: \.offset) { _, window in
-                                quota(window, fallback: window.localizedLabel, palette: window.windowMinutes >= 10080 ? .blue : .mint)
+                                quota(window, fallback: window.localizedLabel,
+                                      palette: window.windowMinutes >= 10080 ? .blue : .mint, now: now)
                             }
                         } else {
-                            quota(nil, fallback: L("5小时"), palette: .mint)
-                            quota(nil, fallback: L("每周"), palette: .blue)
+                            quota(nil, fallback: L("5小时"), palette: .mint, now: now)
+                            quota(nil, fallback: L("每周"), palette: .blue, now: now)
                         }
-                    }.frame(maxWidth: .infinity).padding(.top, 8).padding(.bottom, 20)
+                    }.frame(maxWidth: 360).frame(maxWidth: .infinity).padding(.top, 8).padding(.bottom, 20)
                 } else {
                     Button(L("添加 Codex 账号")) { model.onSettings?() }
                         .buttonStyle(.bordered).frame(height: 130)
@@ -116,6 +117,12 @@ struct DashboardView: View {
 
     private func accountCard(_ account: Account) -> some View {
         let selected = account.id == model.viewed?.id
+        let availability = account.availability()
+        let subscriptionDate: String? = model.subscriptionEnds[account.id].flatMap { end in
+            guard end > Date() else { return nil }
+            let style = Date.ISO8601FormatStyle(timeZone: .autoupdatingCurrent).year().month().day().dateSeparator(.dash)
+            return end.formatted(style).replacingOccurrences(of: "-", with: ".")
+        }
         return Button { model.view(account.id) } label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 5) {
@@ -127,14 +134,23 @@ struct DashboardView: View {
                     }
                 }
                 HStack(spacing: 4) {
-                    Circle().fill(EyesTheme.status(account.availability())).frame(width: 4, height: 4)
+                    Circle().fill(EyesTheme.status(availability)).frame(width: 4, height: 4)
                     Text(account.availabilitySummary()).font(.system(size: 9)).foregroundStyle(secondaryInk).lineLimit(1)
                     Spacer(minLength: 0)
-                    if account.availability() == .available, let plan = account.plan {
+                    if let plan = account.plan, availability == .available || subscriptionDate != nil {
                         Text(plan == "prolite" ? "Pro Lite" : plan.capitalized)
-                            .font(.system(size: 8)).foregroundStyle(tertiaryInk).lineLimit(1)
+                            .monospacedDigit().foregroundStyle(secondaryInk).lineLimit(1)
+                        if subscriptionDate != nil {
+                            Text("·").foregroundStyle(tertiaryInk).fixedSize().accessibilityHidden(true)
+                        }
+                    }
+                    if let subscriptionDate {
+                        Text(subscriptionDate).monospacedDigit().foregroundStyle(secondaryInk)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .accessibilityLabel(L("订阅周期结束日期 \(subscriptionDate)"))
                     }
                 }
+                .font(.system(size: 8))
             }
             .padding(.horizontal, 10).padding(.vertical, 8)
             .frame(width: (PanelLayout.size.width - 48) / 2, height: 48)
@@ -142,7 +158,7 @@ struct DashboardView: View {
             .contentShape(RoundedRectangle(cornerRadius: 11))
         }
         .buttonStyle(.plain)
-        .help(L("\(model.name(account)) · \(account.availability().text)\n点击查看，不更换登录"))
+        .help(L("\(model.name(account)) · \(availability.text)\n点击查看，不更换登录"))
         .contextMenu {
             Button(L("查看额度")) { model.view(account.id) }
             if model.preferences.allowSwitching, account.id != model.identity.configuredAccountID {
@@ -152,14 +168,17 @@ struct DashboardView: View {
         }
     }
 
-    private func quota(_ window: QuotaWindow?, fallback: String, palette: ActivityRing.Palette) -> some View {
-        VStack(spacing: 7) {
+    private func quota(_ window: QuotaWindow?, fallback: String, palette: ActivityRing.Palette, now: Date) -> some View {
+        let reset = window?.localizedResetLabel(now: now) ?? "—"
+        return VStack(spacing: 7) {
             ActivityRing(remaining: window?.remaining, palette: palette, reducedMotion: reduced)
             Text(window?.localizedLabel ?? fallback).font(.system(size: 11, weight: .medium))
-            Text(resetLabel(window)).font(.system(size: 10)).foregroundStyle(secondaryInk).lineLimit(1).help(L("额度重置倒计时"))
+            Text(reset).font(.system(size: 10)).foregroundStyle(secondaryInk)
+                .lineLimit(1).minimumScaleFactor(0.85).help(reset)
         }
+        .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(window?.localizedLabel ?? fallback)，\(window.map { L("剩余 \(Int($0.remaining))%") } ?? L("未知"))，\(resetLabel(window))")
+        .accessibilityLabel("\(window?.localizedLabel ?? fallback)，\(window.map { L("剩余 \(Int($0.remaining))%") } ?? L("未知"))，\(reset)")
     }
 
     private var session: some View {
@@ -426,12 +445,6 @@ struct DashboardView: View {
         var date = cell.start.formatted(.dateTime.year().month(.abbreviated).day().locale(L10n.locale))
         if unit != .day { date += " — " + cell.end.addingTimeInterval(-1).formatted(.dateTime.year().month(.abbreviated).day().locale(L10n.locale)) }
         return date + "：" + compactNumber(cell.tokens) + " Token"
-    }
-
-    private func resetLabel(_ window: QuotaWindow?) -> String {
-        guard let reset = window?.resetsAt else { return "—" }
-        if reset <= Date().timeIntervalSince1970 { return L("更新中") }
-        return L("\(CompactTime.localizedRemaining(until: Date(timeIntervalSince1970: reset)))后重置")
     }
 }
 

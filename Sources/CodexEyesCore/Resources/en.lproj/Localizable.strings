@@ -8,6 +8,7 @@
 "%1$@剩余 %2$@" = "%1$@: %2$@ remaining";
 "%1$@后可用" = "Available in %1$@";
 "%1$@后重置" = "Resets in %1$@";
+"订阅周期结束日期 %1$@" = "Subscription period ends %1$@";
 "%1$@天" = "%1$@d";
 "%1$@小时" = "%1$@h";
 "1. 在 Codex CLI 中输入 /hooks，检查并信任 Codex Eyes 的命令。" = "1. Run /hooks in Codex CLI, then review and trust the Codex Eyes commands.";
@@ -236,7 +237,7 @@
 "额度已用尽" = "Quota exhausted";
 "额度重置倒计时" = "Time until quota resets";
 "高级" = "Advanced";
-"优先显示5小时剩余额度；无5小时限制时显示每周额度。" = "Show remaining 5-hour quota first; use weekly quota for accounts without a 5-hour limit.";
+"Plus 左侧显示 5 小时额度，右侧显示周额度。其他套餐优先显示 5 小时额度，没有时显示周额度。" = "Plus shows the 5-hour quota on the left and the weekly quota on the right. Other plans show the 5-hour quota when available and the weekly quota otherwise.";
 "系统通知" = "System notifications";
 "允许通知" = "Allow notifications";
 "打开设置" = "Open Settings";

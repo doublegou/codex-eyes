@@ -20,6 +20,21 @@ public struct QuotaWindow: Codable, Equatable, Sendable {
         if windowMinutes % 60 == 0 { return L("\(windowMinutes / 60)小时") }
         return L("\(windowMinutes)分钟")
     }
+    public func localizedResetLabel(now: Date = Date(), timeZone: TimeZone = .autoupdatingCurrent) -> String {
+        guard let resetsAt, resetsAt.isFinite else { return "—" }
+        let reset = Date(timeIntervalSince1970: resetsAt)
+        guard reset > now else { return L("更新中") }
+
+        let language = L10n.language.identifier()
+        let hour = Date.FormatStyle.Symbol.VerbatimHour.twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)
+        let pattern: Date.FormatString = language == "en"
+            ? "\(month: .abbreviated) \(day: .defaultDigits)\u{2002}\(hour: hour):\(minute: .twoDigits)"
+            : "\(month: .defaultDigits)月\(day: .defaultDigits)日 \(hour: hour):\(minute: .twoDigits)"
+        let style = Date.VerbatimFormatStyle(format: pattern, locale: Locale(identifier: language),
+                                             timeZone: timeZone, calendar: Calendar(identifier: .gregorian))
+        let remaining = CompactTime.localizedRemaining(until: reset, now: now)
+        return L("\(remaining)后重置") + " · " + reset.formatted(style)
+    }
     public init(usedPercent: Double, windowMinutes: Int, resetsAt: TimeInterval? = nil) {
         self.usedPercent = usedPercent; self.windowMinutes = windowMinutes; self.resetsAt = resetsAt
     }

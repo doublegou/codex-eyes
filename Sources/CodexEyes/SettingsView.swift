@@ -84,14 +84,14 @@ struct SettingsView: View {
                 ShortcutSetting(model: model)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(L("菜单栏额度"))
-                    Text(L("优先显示5小时剩余额度；无5小时限制时显示每周额度。"))
+                    Text(L("Plus 左侧显示 5 小时额度，右侧显示周额度。其他套餐优先显示 5 小时额度，没有时显示周额度。"))
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } header: {
                 Text(L("运行"))
             } footer: {
-                Text(L("版本") + " " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"))
+                Text(L("版本") + " " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.1"))
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
             }

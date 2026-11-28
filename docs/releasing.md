@@ -13,7 +13,7 @@ bash scripts/package.sh universal
 ```
 
 - `dist/Codex Eyes.app`：完整应用。
-- `dist/CodexEyes-1.0.0-universal.dmg`：拖入“应用程序”的安装磁盘映像。
+- `dist/CodexEyes-1.0.1-universal.dmg`：拖入“应用程序”的安装磁盘映像。
 - 同名 ZIP 与 SHA-256 文件：备选下载格式与校验值。
 
 默认使用本地签名，未经过 Apple 公证。版本名称与签名状态独立。

@@ -342,6 +342,19 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(TokenUsage(input: 100, cached: 80).cacheHitRate, 0.8)
         XCTAssertEqual(TokenUsage(input: 100, cached: 200).cacheHitRate, 1)
     }
+    func testQuotaResetLabelShowsLocalMonthDayAndTimeAlongsideCountdown() throws {
+        let reset = try XCTUnwrap(LogIndex.date("2026-11-28T17:05:00Z"))
+        let shanghai = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+        let losAngeles = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let now = reset.addingTimeInterval(-12780)
+        var window = QuotaWindow(usedPercent: 20, windowMinutes: 300, resetsAt: reset.timeIntervalSince1970)
+        XCTAssertEqual(window.localizedResetLabel(now: now, timeZone: shanghai), "3小时33分后重置 · 11月29日 01:05")
+        XCTAssertEqual(window.localizedResetLabel(now: now, timeZone: losAngeles), "3小时33分后重置 · 11月28日 09:05")
+        XCTAssertEqual(window.localizedResetLabel(now: reset, timeZone: shanghai), "更新中")
+        window.resetsAt = nil
+        XCTAssertEqual(window.localizedResetLabel(now: now, timeZone: shanghai), "—")
+    }
+
     func testDashboardDailyTotalsRespectMidnightAndTimezone() throws {
         let midnight = try XCTUnwrap(LogIndex.date("2026-10-29T00:00:00Z"))
         let deltas = [
@@ -409,8 +422,10 @@ final class CoreTests: XCTestCase {
         current.plan = "pro"
         XCTAssertEqual(MenuBarQuota.title(for: current, now: now), "12%")
         XCTAssertEqual(MenuBarQuota.window(for: current)?.windowMinutes, 300)
+        XCTAssertEqual(MenuBarQuota.ringWindows(for: current).map { $0?.windowMinutes }, [300])
         current.usage?.primary = nil
         XCTAssertEqual(MenuBarQuota.title(for: current, now: now), "80%")
+        XCTAssertEqual(MenuBarQuota.ringWindows(for: current).map { $0?.windowMinutes }, [10080])
         XCTAssertEqual(MenuBarQuota.summary(for: current, now: now), "每周剩余 80%")
         current.usage?.primary = .init(usedPercent: 100, windowMinutes: 300, resetsAt: now.timeIntervalSince1970 + 100)
         XCTAssertEqual(MenuBarQuota.title(for: current, now: now), "0%")
@@ -419,6 +434,28 @@ final class CoreTests: XCTestCase {
         current.usage?.primary = secondary
         current.usage?.secondary = primary
         XCTAssertEqual(MenuBarQuota.title(for: current, now: now), "0%")
+    }
+
+    func testPlusMenuBarKeepsFiveHoursOnTheLeftAndWeeklyOnTheRight() {
+        let now = Date()
+        var current = account(now: now, remaining: 12)
+        current.plan = "Plus"
+        let fiveHours = current.usage?.primary
+        let weekly = current.usage?.secondary
+        current.usage?.primary = weekly
+        current.usage?.secondary = fiveHours
+        XCTAssertEqual(MenuBarQuota.ringWindows(for: current), [fiveHours, weekly])
+        XCTAssertEqual(MenuBarQuota.summary(for: current, now: now), "5小时剩余 12% · 每周剩余 80%")
+
+        current.usage?.primary = nil
+        XCTAssertEqual(MenuBarQuota.ringWindows(for: current), [fiveHours, nil])
+        XCTAssertEqual(MenuBarQuota.summary(for: current, now: now), "5小时剩余 12% · 每周剩余 —")
+
+        current.usage?.primary = weekly
+        current.usage?.secondary = nil
+        XCTAssertEqual(MenuBarQuota.ringWindows(for: current), [nil, weekly])
+        XCTAssertEqual(MenuBarQuota.summary(for: current, now: now), "5小时剩余 — · 每周剩余 80%")
+        XCTAssertTrue(MenuBarQuota.summary(for: current, now: now.addingTimeInterval(601)).contains("上次数据"))
     }
     func testMenuBarKeepsCachedQuotaAndLabelsItsFreshness() {
         let now = Date(); var current = account(now: now)
