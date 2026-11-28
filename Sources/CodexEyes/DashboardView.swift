@@ -36,17 +36,17 @@ struct DashboardView: View {
             header.padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 14)
             VStack(spacing: 0) {
                 if let account = model.viewed {
+                    let slots = QuotaSlot.make(from: account.usage?.displayWindows ?? [])
                     HStack(alignment: .top, spacing: 8) {
-                        if let windows = account.usage?.displayWindows, !windows.isEmpty {
-                            ForEach(Array(windows.enumerated()), id: \.offset) { _, window in
-                                quota(window, fallback: window.localizedLabel,
-                                      palette: window.windowMinutes >= 10080 ? .blue : .mint, now: now)
-                            }
-                        } else {
-                            quota(nil, fallback: L("5小时"), palette: .mint, now: now)
-                            quota(nil, fallback: L("每周"), palette: .blue, now: now)
+                        ForEach(slots) { slot in
+                            let minutes = slot.id.minutes
+                            let label = slot.window?.localizedLabel ?? (minutes == 300 ? L("5小时") : L("每周"))
+                            quota(slot.window, label: label, palette: minutes >= 10080 ? .blue : .mint, now: now)
+                                .transition(.opacity)
                         }
-                    }.frame(maxWidth: 360).frame(maxWidth: .infinity).padding(.top, 8).padding(.bottom, 20)
+                    }
+                    .frame(maxWidth: 360).frame(maxWidth: .infinity).padding(.top, 8).padding(.bottom, 20)
+                    .animation(reduced ? nil : ActivityRing.spring, value: slots.map(\.id))
                 } else {
                     Button(L("添加 Codex 账号")) { model.onSettings?() }
                         .buttonStyle(.bordered).frame(height: 130)
@@ -168,17 +168,17 @@ struct DashboardView: View {
         }
     }
 
-    private func quota(_ window: QuotaWindow?, fallback: String, palette: ActivityRing.Palette, now: Date) -> some View {
+    private func quota(_ window: QuotaWindow?, label: String, palette: ActivityRing.Palette, now: Date) -> some View {
         let reset = window?.localizedResetLabel(now: now) ?? "—"
         return VStack(spacing: 7) {
             ActivityRing(remaining: window?.remaining, palette: palette, reducedMotion: reduced)
-            Text(window?.localizedLabel ?? fallback).font(.system(size: 11, weight: .medium))
+            Text(label).font(.system(size: 11, weight: .medium))
             Text(reset).font(.system(size: 10)).foregroundStyle(secondaryInk)
                 .lineLimit(1).minimumScaleFactor(0.85).help(reset)
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(window?.localizedLabel ?? fallback)，\(window.map { L("剩余 \(Int($0.remaining))%") } ?? L("未知"))，\(reset)")
+        .accessibilityLabel("\(label)，\(window.map { L("剩余 \(Int($0.remaining))%") } ?? L("未知"))，\(reset)")
     }
 
     private var session: some View {
@@ -448,8 +448,29 @@ struct DashboardView: View {
     }
 }
 
+private struct QuotaSlot: Identifiable {
+    struct ID: Hashable {
+        let minutes: Int
+        let occurrence: Int
+    }
+
+    let id: ID
+    let window: QuotaWindow?
+
+    static func make(from windows: [QuotaWindow]) -> [QuotaSlot] {
+        guard !windows.isEmpty else {
+            return [300, 10080].map { QuotaSlot(id: ID(minutes: $0, occurrence: 0), window: nil) }
+        }
+        return windows.enumerated().map { index, window in
+            let occurrence = windows.prefix(index).filter { $0.windowMinutes == window.windowMinutes }.count
+            return QuotaSlot(id: ID(minutes: window.windowMinutes, occurrence: occurrence), window: window)
+        }
+    }
+}
+
 private struct ActivityRing: View {
     enum Palette { case mint, blue }
+    static let spring = Animation.spring(response: 0.5, dampingFraction: 0.85)
     let remaining: Double?
     let palette: Palette
     let reducedMotion: Bool
@@ -458,7 +479,7 @@ private struct ActivityRing: View {
     private var base: Color { palette == .mint ? Color(red: 0.11, green: 0.76, blue: 0.48) : Color(red: 0.35, green: 0.39, blue: 0.94) }
     private var highlight: Color { palette == .mint ? Color(red: 0.61, green: 1, blue: 0.71) : Color(red: 0.66, green: 0.76, blue: 1) }
     private var fraction: Double { max(0, min(1, (remaining ?? 0) / 100)) }
-    private var angle: Double { (fraction * 360 - 90) * .pi / 180 }
+    private var rotation: Double { fraction * 360 }
 
     var body: some View {
         ZStack {
@@ -475,7 +496,10 @@ private struct ActivityRing: View {
                         .overlay(Circle().strokeBorder(.white.opacity(0.2), lineWidth: 0.4))
                         .frame(width: thickness, height: thickness)
                         .shadow(color: .black.opacity(0.2), radius: 1, x: 0, y: 1)
-                        .offset(x: cos(angle) * (diameter - thickness) / 2, y: sin(angle) * (diameter - thickness) / 2)
+                        // Rotate the offset around the ring while keeping the marker's shading fixed.
+                        .rotationEffect(.degrees(-rotation))
+                        .offset(y: -(diameter - thickness) / 2)
+                        .rotationEffect(.degrees(rotation))
                 }
             }
             HStack(alignment: .firstTextBaseline, spacing: 0) {
@@ -485,6 +509,6 @@ private struct ActivityRing: View {
             }
         }
         .frame(width: diameter, height: diameter)
-        .animation(reducedMotion ? nil : .spring(response: 0.5, dampingFraction: 0.85), value: fraction)
+        .animation(reducedMotion ? nil : Self.spring, value: fraction)
     }
 }
